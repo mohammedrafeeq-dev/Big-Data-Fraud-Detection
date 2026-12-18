@@ -46,7 +46,9 @@ def _predict_local(features: dict, model_key: str):
     "JAVA_GATEWAY_EXITED". Returns (prediction, probability).
     """
     try:
-        from src.spark_model_reader import predict as read_saved_model
+        import sys
+        sys.path.insert(0, str(PROJECT_ROOT))
+        from spark_model_reader import predict as read_saved_model
         return read_saved_model(model_key, features)
     except Exception as e:
         st.error(f"Prediction error: {e}")
