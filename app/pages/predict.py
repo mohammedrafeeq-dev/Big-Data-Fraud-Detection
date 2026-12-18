@@ -30,7 +30,6 @@ def _get_available_models():
         "lr": ("logistic_regression", "Logistic Regression"),
         "rf": ("random_forest", "Random Forest"),
         "dt": ("decision_tree", "Decision Tree"),
-        "gbt": ("gbt", "Gradient Boosted Trees"),
     }
     for key, (folder, name) in model_map.items():
         path = models_dir / folder
@@ -39,89 +38,16 @@ def _get_available_models():
     return available
 
 
-def _predict_with_spark(features: dict, model_key: str):
+def _predict_local(features: dict, model_key: str):
     """
-    Load a saved model and make a prediction.
-    Returns (prediction, probability).
+    Score a transaction with the saved MLlib models, read straight from the
+    parquet node files Spark wrote. No JVM is needed: the Streamlit Cloud
+    container has no Java, so loading the models through PySpark raised
+    "JAVA_GATEWAY_EXITED". Returns (prediction, probability).
     """
     try:
-        from pyspark.sql import SparkSession
-        from pyspark.ml.classification import (
-            LogisticRegressionModel,
-            RandomForestClassificationModel,
-            DecisionTreeClassificationModel,
-            GBTClassificationModel,
-        )
-        from pyspark.ml.feature import VectorAssembler, StandardScaler
-        from pyspark.sql.types import StructType, StructField, DoubleType
-        import sys
-        sys.path.insert(0, str(PROJECT_ROOT))
-        from src.config import DataConfig, Paths
-
-        # Get or create Spark session
-        spark = SparkSession.builder.appName("FraudPrediction").master("local[*]").getOrCreate()
-        spark.sparkContext.setLogLevel("ERROR")
-
-        # Build a single-row DataFrame
-        schema = StructType([StructField(k, DoubleType(), True) for k in features.keys()])
-        row_data = [tuple(float(v) for v in features.values())]
-        input_df = spark.createDataFrame(row_data, schema)
-
-        # Feature engineering: add derived features
-        from pyspark.sql import functions as F
-        input_df = input_df.withColumn("log_amount", F.log1p(F.col("Amount")))
-        input_df = input_df.withColumn("amount_zscore", F.lit(0.0))  # approximate
-        if "V1" in features and "V3" in features:
-            input_df = input_df.withColumn("V1_V3_interaction", F.col("V1") * F.col("V3"))
-        if "V14" in features and "V17" in features:
-            input_df = input_df.withColumn("V14_V17_interaction", F.col("V14") * F.col("V17"))
-        input_df = input_df.withColumn(
-            "amount_bin",
-            F.when(F.col("Amount") <= 10, 0.0)
-            .when(F.col("Amount") <= 50, 1.0)
-            .when(F.col("Amount") <= 200, 2.0)
-            .when(F.col("Amount") <= 1000, 3.0)
-            .otherwise(4.0)
-        )
-
-        # Assemble features
-        all_features = list(features.keys()) + [
-            "log_amount", "amount_zscore",
-            "V1_V3_interaction", "V14_V17_interaction", "amount_bin"
-        ]
-        available_cols = [c for c in all_features if c in input_df.columns]
-        assembler = VectorAssembler(inputCols=available_cols, outputCol="features", handleInvalid="skip")
-        input_df = assembler.transform(input_df)
-
-        # Scale features
-        scaler = StandardScaler(inputCol="features", outputCol="scaled_features", withStd=True, withMean=True)
-        scaler_model = scaler.fit(input_df)
-        input_df = scaler_model.transform(input_df)
-
-        # Load model
-        model_paths = {
-            "lr": (LogisticRegressionModel, Paths.LR_MODEL_DIR),
-            "rf": (RandomForestClassificationModel, Paths.RF_MODEL_DIR),
-            "dt": (DecisionTreeClassificationModel, Paths.DT_MODEL_DIR),
-            "gbt": (GBTClassificationModel, Paths.GBT_MODEL_DIR),
-        }
-        model_class, model_path = model_paths[model_key]
-        model = model_class.load(str(model_path))
-
-        # Predict
-        result = model.transform(input_df)
-        row = result.select("prediction", "rawPrediction").collect()[0]
-        prediction = int(row["prediction"])
-
-        # Extract probability if available
-        try:
-            prob_row = result.select("probability").collect()[0]
-            prob = float(prob_row["probability"][1])  # probability of class 1
-        except Exception:
-            prob = 1.0 if prediction == 1 else 0.0
-
-        return prediction, prob
-
+        from src.spark_model_reader import predict as read_saved_model
+        return read_saved_model(model_key, features)
     except Exception as e:
         st.error(f"Prediction error: {e}")
         return None, None
@@ -151,6 +77,12 @@ def render():
         "Select Model",
         options=list(available_models.keys()),
         format_func=lambda k: available_models[k],
+    )
+
+    st.caption(
+        "Scores come from the trained MLlib models saved in models/, read directly "
+        "from their parquet trees. The gradient-boosted model is not offered here "
+        "because its raw-score transform is Spark-specific."
     )
 
     # Show model metrics
@@ -196,7 +128,7 @@ def render():
     st.markdown("<br>", unsafe_allow_html=True)
     if st.button("🔍 Predict Transaction", use_container_width=True):
         with st.spinner("Running prediction..."):
-            prediction, probability = _predict_with_spark(features, model_key)
+            prediction, probability = _predict_local(features, model_key)
 
         if prediction is not None:
             if prediction == 0:
