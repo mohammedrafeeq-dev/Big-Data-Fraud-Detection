@@ -173,17 +173,17 @@ with st.sidebar:
 
 # ── Page Router ──────────────────────────────────────────────
 if page == "🏠 Home":
-    from pages.home import render
+    from views.home import render
     render()
 elif page == "📊 EDA Dashboard":
-    from pages.eda_dashboard import render
+    from views.eda_dashboard import render
     render()
 elif page == "🔮 Predict":
-    from pages.predict import render
+    from views.predict import render
     render()
 elif page == "📈 Model Comparison":
-    from pages.model_comparison import render
+    from views.model_comparison import render
     render()
 elif page == "📁 Upload Dataset":
-    from pages.upload_dataset import render
+    from views.upload_dataset import render
     render()
